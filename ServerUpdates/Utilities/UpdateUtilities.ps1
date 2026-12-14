@@ -131,6 +131,42 @@ function Get-LatestGitHubStableRelease {
     return $release
 }
 
+function Get-LatestGitHubRelease {
+    param (
+        [Parameter(Mandatory)]
+        [string]$Repository,
+        [Parameter(Mandatory)]
+        [string]$ComponentName,
+        [switch]$StableOnly
+    )
+
+    $endpoint = if ($StableOnly) { "releases/latest" } else { "releases" }
+    $result = Invoke-UpdateHttpRequest -Request {
+        Invoke-RestMethod `
+            -Uri "https://api.github.com/repos/$Repository/$endpoint" `
+            -Headers (Get-UpdateRequestHeaders) `
+            -ErrorAction Stop
+    }
+
+    if ($StableOnly) {
+        if ($result.draft -or $result.prerelease -or [string]::IsNullOrWhiteSpace($result.tag_name)) {
+            throw "GitHub did not return a valid stable $ComponentName release."
+        }
+        return $result
+    }
+
+    $releases = @($result) |
+        Where-Object { -not $_.draft } |
+        Sort-Object { [DateTimeOffset]::Parse($_.published_at) } -Descending |
+        Select-Object -First 1
+
+    if ($null -eq $releases -or [string]::IsNullOrWhiteSpace($releases.tag_name)) {
+        throw "GitHub did not return a valid $ComponentName release."
+    }
+
+    return $releases
+}
+
 function Invoke-UpdateDownload {
     param (
         [Parameter(Mandatory)]

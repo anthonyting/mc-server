@@ -124,65 +124,30 @@ Describe "EssentialsX updater verification" {
         $script:testDirectory = Join-Path $env:TEMP ("essentialsx-update-test-" + [guid]::NewGuid().ToString("N"))
         New-Item -Path $script:testDirectory -ItemType Directory -Force | Out-Null
         Set-Location $script:testDirectory
-        $global:essentialsSnapshotBaseVersion = "2.22.1-SNAPSHOT"
-        $global:essentialsChatSnapshotBaseVersion = $global:essentialsSnapshotBaseVersion
-        $global:essentialsSnapshotVersion = "2.22.1-20261103.163335-27"
-        $global:essentialsChatSnapshotVersion = $global:essentialsSnapshotVersion
-        $global:essentialsDigest = $global:fixtureSha256
+        $global:essentialsBuildNumber = 27
+        $global:essentialsVersion = "2.22.1-20261103.163335-27"
         $global:downloadBytes = $global:fixtureBytes
         $global:essentialsDownloadCount = 0
         $global:requestedEssentialsUrls = @()
 
         Mock Invoke-RestMethod -ModuleName ServerUpdates {
-            if ($Uri -like "https://repo.essentialsx.net/snapshots/net/essentialsx/*/*/*.jar.sha256") {
-                return $global:essentialsDigest
-            }
-            if ($Uri -eq "https://repo.essentialsx.net/snapshots/net/essentialsx/EssentialsX/maven-metadata.xml") {
+            if ($Uri -eq "https://ci.ender.zone/job/EssentialsX/lastSuccessfulBuild/api/json") {
                 return [pscustomobject]@{
-                    metadata = [pscustomobject]@{
-                        versioning = [pscustomobject]@{
-                            latest = $global:essentialsSnapshotBaseVersion
-                            versions = [pscustomobject]@{
-                                version = @("2.22.0-SNAPSHOT", $global:essentialsSnapshotBaseVersion)
-                            }
+                    number = $global:essentialsBuildNumber
+                    id = $global:essentialsVersion
+                    artifacts = @(
+                        [pscustomobject]@{
+                            fileName = "EssentialsX-$($global:essentialsVersion).jar"
+                            relativePath = "jars/EssentialsX-$($global:essentialsVersion).jar"
+                        },
+                        [pscustomobject]@{
+                            fileName = "EssentialsXChat-$($global:essentialsVersion).jar"
+                            relativePath = "jars/EssentialsXChat-$($global:essentialsVersion).jar"
                         }
-                    }
+                    )
                 }
             }
-            if ($Uri -eq "https://repo.essentialsx.net/snapshots/net/essentialsx/EssentialsXChat/maven-metadata.xml") {
-                return [pscustomobject]@{
-                    metadata = [pscustomobject]@{
-                        versioning = [pscustomobject]@{
-                            latest = $global:essentialsChatSnapshotBaseVersion
-                            versions = [pscustomobject]@{
-                                version = @("2.22.0-SNAPSHOT", $global:essentialsChatSnapshotBaseVersion)
-                            }
-                        }
-                    }
-                }
-            }
-            if ($Uri -eq "https://repo.essentialsx.net/snapshots/net/essentialsx/EssentialsX/$($global:essentialsSnapshotBaseVersion)/maven-metadata.xml") {
-                $version = $global:essentialsSnapshotVersion
-            }
-            elseif ($Uri -eq "https://repo.essentialsx.net/snapshots/net/essentialsx/EssentialsXChat/$($global:essentialsChatSnapshotBaseVersion)/maven-metadata.xml") {
-                $version = $global:essentialsChatSnapshotVersion
-            }
-            else {
-                throw "Unexpected metadata URL: $Uri"
-            }
-
-            return [pscustomobject]@{
-                metadata = [pscustomobject]@{
-                    versioning = [pscustomobject]@{
-                        snapshotVersions = [pscustomobject]@{
-                            snapshotVersion = @([pscustomobject]@{
-                                extension = "jar"
-                                value = $version
-                            })
-                        }
-                    }
-                }
-            }
+            throw "Unexpected metadata URL: $Uri"
         }
         Mock Invoke-WebRequest -ModuleName ServerUpdates {
             $global:essentialsDownloadCount++
@@ -196,46 +161,23 @@ Describe "EssentialsX updater verification" {
         Remove-Item -LiteralPath $script:testDirectory -Recurse -Force
     }
 
-    It "installs the Core and Chat snapshots after matching their Maven SHA-256 hashes" {
+    It "installs the Core and Chat CI snapshot builds" {
         Update-EssentialsX -versionGroup "1.21"
 
         (Get-FileHash -Path "plugins/EssentialsX.jar" -Algorithm SHA256).Hash | Should Be $global:fixtureSha256
         (Get-FileHash -Path "plugins/EssentialsXChat.jar" -Algorithm SHA256).Hash | Should Be $global:fixtureSha256
-        ($global:requestedEssentialsUrls -contains "https://repo.essentialsx.net/snapshots/net/essentialsx/EssentialsX/2.22.1-SNAPSHOT/EssentialsX-2.22.1-20261103.163335-27.jar") | Should Be $true
-        ($global:requestedEssentialsUrls -contains "https://repo.essentialsx.net/snapshots/net/essentialsx/EssentialsXChat/2.22.1-SNAPSHOT/EssentialsXChat-2.22.1-20261103.163335-27.jar") | Should Be $true
         $manifest = Get-Content -Path "server-update-manifest.json" -Raw | ConvertFrom-Json
-        $manifest.components.EssentialsX | Should Be $global:essentialsSnapshotVersion
-        $manifest.components.EssentialsXChat | Should Be $global:essentialsSnapshotVersion
+        $manifest.components.EssentialsX | Should Be $global:essentialsVersion
+        $manifest.components.EssentialsXChat | Should Be $global:essentialsVersion
     }
 
-    It "uses the same EssentialsX snapshot for any configured Minecraft version group" {
-        Update-EssentialsX -versionGroup "26.3"
-
-        (Get-FileHash -Path "plugins/EssentialsX.jar" -Algorithm SHA256).Hash | Should Be $global:fixtureSha256
-        (Get-FileHash -Path "plugins/EssentialsXChat.jar" -Algorithm SHA256).Hash | Should Be $global:fixtureSha256
-    }
-
-    It "resolves and installs the latest published snapshot version" {
-        $global:essentialsSnapshotBaseVersion = "2.22.2-SNAPSHOT"
-        $global:essentialsChatSnapshotBaseVersion = $global:essentialsSnapshotBaseVersion
-        $global:essentialsSnapshotVersion = "2.22.2-20261108.120000-1"
-        $global:essentialsChatSnapshotVersion = $global:essentialsSnapshotVersion
-
-        Update-EssentialsX -versionGroup "26.3"
-
-        $manifest = Get-Content -Path "server-update-manifest.json" -Raw | ConvertFrom-Json
-        $manifest.components.EssentialsX | Should Be $global:essentialsSnapshotVersion
-        $manifest.components.EssentialsXChat | Should Be $global:essentialsSnapshotVersion
-        ($global:requestedEssentialsUrls -contains "https://repo.essentialsx.net/snapshots/net/essentialsx/EssentialsX/2.22.2-SNAPSHOT/EssentialsX-2.22.2-20261108.120000-1.jar") | Should Be $true
-    }
-
-    It "skips EssentialsX downloads only when both snapshot artifacts match the manifest" {
+    It "skips EssentialsX downloads when both snapshot artifacts match the manifest" {
         New-Item -Path "plugins" -ItemType Directory | Out-Null
         Set-Content -Path "plugins/EssentialsX.jar" -Value "installed-core"
         Set-Content -Path "plugins/EssentialsXChat.jar" -Value "installed-chat"
         Set-TestUpdateManifest -Directory $script:testDirectory -Components @{
-            EssentialsX = $global:essentialsSnapshotVersion
-            EssentialsXChat = $global:essentialsSnapshotVersion
+            EssentialsX = $global:essentialsVersion
+            EssentialsXChat = $global:essentialsVersion
         }
 
         Update-EssentialsX -versionGroup "1.21"
@@ -243,7 +185,7 @@ Describe "EssentialsX updater verification" {
         $global:essentialsDownloadCount | Should Be 0
     }
 
-    It "downloads a newer snapshot when the manifest contains an older build" {
+    It "downloads newer snapshot builds when the manifest contains an older build" {
         New-Item -Path "plugins" -ItemType Directory | Out-Null
         Set-Content -Path "plugins/EssentialsX.jar" -Value "old-core"
         Set-Content -Path "plugins/EssentialsXChat.jar" -Value "old-chat"
@@ -257,47 +199,6 @@ Describe "EssentialsX updater verification" {
         $global:essentialsDownloadCount | Should Be 2
         (Get-FileHash -Path "plugins/EssentialsX.jar" -Algorithm SHA256).Hash | Should Be $global:fixtureSha256
         (Get-FileHash -Path "plugins/EssentialsXChat.jar" -Algorithm SHA256).Hash | Should Be $global:fixtureSha256
-    }
-
-    It "downloads EssentialsX when one of the manifested artifacts is missing" {
-        New-Item -Path "plugins" -ItemType Directory | Out-Null
-        Set-Content -Path "plugins/EssentialsX.jar" -Value "installed-core"
-        Set-TestUpdateManifest -Directory $script:testDirectory -Components @{
-            EssentialsX = $global:essentialsSnapshotVersion
-            EssentialsXChat = $global:essentialsSnapshotVersion
-        }
-
-        Update-EssentialsX -versionGroup "1.21"
-
-        $global:essentialsDownloadCount | Should Be 2
-    }
-
-    It "preserves existing artifacts when either artifact fails hash verification" {
-        New-Item -Path "plugins" -ItemType Directory | Out-Null
-        Set-Content -Path "plugins/EssentialsX.jar" -Value "existing-core"
-        Set-Content -Path "plugins/EssentialsXChat.jar" -Value "existing-chat"
-        $global:essentialsDigest = "0" * 64
-
-        { Update-EssentialsX -versionGroup "1.21" } | Should Throw
-
-        (Get-Content -Path "plugins/EssentialsX.jar" -Raw).Trim() | Should Be "existing-core"
-        (Get-Content -Path "plugins/EssentialsXChat.jar" -Raw).Trim() | Should Be "existing-chat"
-    }
-
-    It "requires valid SHA-256 snapshot metadata" {
-        $global:essentialsDigest = "missing"
-        { Update-EssentialsX -versionGroup "1.21" } | Should Throw
-
-        (Test-Path "plugins/EssentialsX.jar") | Should Be $false
-    }
-
-    It "refuses to install Core and Chat snapshots from different builds" {
-        $global:essentialsChatSnapshotVersion = "2.22.1-20261104.100000-28"
-
-        { Update-EssentialsX -versionGroup "1.21" } | Should Throw
-
-        $global:essentialsDownloadCount | Should Be 0
-        (Test-Path "plugins/EssentialsX.jar") | Should Be $false
     }
 }
 

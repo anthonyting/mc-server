@@ -1,151 +1,91 @@
-$script:EssentialsXSnapshotRepositoryRoot = "https://repo.essentialsx.net/snapshots/net/essentialsx"
-
-function Get-EssentialsXLatestSnapshotVersion {
-    param (
-        [Parameter(Mandatory)]
-        [string]$ArtifactName
-    )
-
-    $snapshotVersionPattern = '^\d+\.\d+\.\d+-SNAPSHOT$'
-    $snapshotQualifierPattern = '-SNAPSHOT$'
-    $artifactUrl = "$script:EssentialsXSnapshotRepositoryRoot/$ArtifactName"
-    $metadata = Invoke-UpdateHttpRequest -Request {
-        Invoke-RestMethod -Uri "$artifactUrl/maven-metadata.xml" -ErrorAction Stop
-    }
-    $snapshotVersions = @($metadata.metadata.versioning.versions.version) |
-        ForEach-Object { [string]$_ } |
-        Where-Object { $_ -match $snapshotVersionPattern }
-    $latestVersion = [string]$metadata.metadata.versioning.latest
-
-    if ($latestVersion -notmatch $snapshotVersionPattern -or
-        $snapshotVersions -notcontains $latestVersion) {
-        $latestVersion = $snapshotVersions |
-            Sort-Object { [version]($_ -replace $snapshotQualifierPattern, '') } -Descending |
-            Select-Object -First 1
-    }
-
-    if ([string]::IsNullOrWhiteSpace($latestVersion)) {
-        throw "Could not find a valid EssentialsX snapshot version for $ArtifactName."
-    }
-
-    return $latestVersion
-}
-
-function Get-EssentialsXSnapshotArtifact {
-    param (
-        [Parameter(Mandatory)]
-        [string]$ArtifactName,
-        [Parameter(Mandatory)]
-        [string]$SnapshotVersion
-    )
-
-    $repositoryUrl = "$script:EssentialsXSnapshotRepositoryRoot/$ArtifactName/$SnapshotVersion"
-    $metadataUrl = "$repositoryUrl/maven-metadata.xml"
-    $metadata = Invoke-UpdateHttpRequest -Request {
-        Invoke-RestMethod -Uri $metadataUrl -ErrorAction Stop
-    }
-    $snapshotArtifact = $metadata.metadata.versioning.snapshotVersions.snapshotVersion |
-        Where-Object {
-            $_.extension -eq "jar" -and
-            [string]::IsNullOrWhiteSpace([string]$_.classifier)
-        } |
-        Select-Object -First 1
-
-    $artifactVersion = [string]$snapshotArtifact.value
-    $snapshotQualifierPattern = '-SNAPSHOT$'
-    $snapshotNumericVersion = $SnapshotVersion -replace $snapshotQualifierPattern, ''
-    $snapshotBaseVersion = [regex]::Escape($snapshotNumericVersion)
-    $buildPattern = "^$snapshotBaseVersion-\d{8}\.\d{6}-\d+$"
-    if ($artifactVersion -notmatch $buildPattern) {
-        throw "Could not resolve a valid $SnapshotVersion JAR for $ArtifactName."
-    }
-
-    $fileName = "$ArtifactName-$artifactVersion.jar"
-    $checksumUri = "$repositoryUrl/$fileName.sha256"
-    $checksum = [string](Invoke-UpdateHttpRequest -Request {
-        Invoke-RestMethod -Uri $checksumUri -ErrorAction Stop
-    })
-    $checksumValue = $checksum.Trim()
-    if ($checksumValue -notmatch '^[0-9a-fA-F]{64}$') {
-        throw "Missing or invalid SHA-256 verification metadata for $fileName."
-    }
-
-    return [pscustomobject]@{
-        Version = $artifactVersion
-        FileName = $fileName
-        Uri = "$repositoryUrl/$fileName"
-        Sha256 = $checksumValue
-    }
-}
+$script:EssentialsXJenkinsRoot = "https://ci.ender.zone/job/EssentialsX"
 
 function Update-EssentialsX {
     param (
         $versionGroup
     )
 
-    Write-Host "Getting the latest EssentialsX snapshot metadata..."
-    $coreArtifactName = "EssentialsX"
-    $chatArtifactName = "EssentialsXChat"
-    $coreFileName = "$coreArtifactName.jar"
-    $chatFileName = "$chatArtifactName.jar"
-    $coreSnapshotVersion = Get-EssentialsXLatestSnapshotVersion -ArtifactName $coreArtifactName
-    $chatSnapshotVersion = Get-EssentialsXLatestSnapshotVersion -ArtifactName $chatArtifactName
-    if ($coreSnapshotVersion -ne $chatSnapshotVersion) {
-        throw "EssentialsX Core and Chat do not have the same latest snapshot version."
+    Write-Host "Getting the latest EssentialsX snapshot build info from CI..."
+    $coreFileName = "EssentialsX.jar"
+    $chatFileName = "EssentialsXChat.jar"
+
+    $apiUrl = "$script:EssentialsXJenkinsRoot/lastSuccessfulBuild/api/json"
+    $buildInfo = Invoke-UpdateHttpRequest -Request {
+        Invoke-RestMethod -Uri $apiUrl -Headers (Get-UpdateRequestHeaders) -ErrorAction Stop
     }
 
-    $coreArtifact = Get-EssentialsXSnapshotArtifact `
-        -ArtifactName $coreArtifactName `
-        -SnapshotVersion $coreSnapshotVersion
-    $chatArtifact = Get-EssentialsXSnapshotArtifact `
-        -ArtifactName $chatArtifactName `
-        -SnapshotVersion $chatSnapshotVersion
-    if ($coreArtifact.Version -ne $chatArtifact.Version) {
-        throw "EssentialsX Core and Chat snapshots do not match; refusing to install different builds."
+    $coreArtifact = $buildInfo.artifacts |
+        Where-Object { $_.fileName -match '^EssentialsX-[0-9].*\.jar$' -and $_.fileName -notmatch 'Chat' } |
+        Select-Object -First 1
+    $chatArtifact = $buildInfo.artifacts |
+        Where-Object { $_.fileName -match '^EssentialsXChat-[0-9].*\.jar$' } |
+        Select-Object -First 1
+
+    if ($null -eq $coreArtifact -or $null -eq $chatArtifact) {
+        throw "Could not resolve EssentialsX Core and Chat JAR artifacts from CI."
     }
 
-    $releaseVersion = $coreArtifact.Version
+    $buildVersion = [string]$buildInfo.id
+    if ([string]::IsNullOrWhiteSpace($buildVersion)) {
+        $buildVersion = [string]$buildInfo.number
+    }
+    if ($coreArtifact.fileName -match '^EssentialsX-(.+)\.jar$') {
+        $releaseVersion = $Matches[1]
+    }
+    else {
+        $releaseVersion = $buildVersion
+    }
+
     $essentialsPath = Get-PluginInstallPath -FileName $coreFileName
     $essentialsChatPath = Get-PluginInstallPath -FileName $chatFileName
     $essentialsComponents = @{
         EssentialsX = $releaseVersion
         EssentialsXChat = $releaseVersion
     }
+
     if (Test-ServerUpdateInstalled `
             -Components $essentialsComponents `
             -Paths @($essentialsPath, $essentialsChatPath)) {
-        Write-Host "EssentialsX $releaseVersion artifacts are already installed; skipping downloads."
+        Write-Host "EssentialsX $releaseVersion is already installed; skipping downloads."
         return
     }
 
-    $plugins = @(
-        @{ Artifact = $coreArtifact; Target = $coreFileName },
-        @{ Artifact = $chatArtifact; Target = $chatFileName }
-    )
-    $verifiedDownloads = @()
     $stagingDirectory = New-UpdateStagingDirectory -Name "essentialsx"
     try {
-        foreach ($plugin in $plugins) {
-            $artifact = $plugin.Artifact
-            $downloadPath = Join-Path $stagingDirectory $artifact.FileName
-            Write-Host "Downloading and verifying $($artifact.FileName)..."
+        $coreDownloadPath = Join-Path $stagingDirectory $coreArtifact.fileName
+        $chatDownloadPath = Join-Path $stagingDirectory $chatArtifact.fileName
+        $coreDownloadUrl = "$script:EssentialsXJenkinsRoot/lastSuccessfulBuild/artifact/$($coreArtifact.relativePath)"
+        $chatDownloadUrl = "$script:EssentialsXJenkinsRoot/lastSuccessfulBuild/artifact/$($chatArtifact.relativePath)"
 
-            Invoke-UpdateDownload `
-                -Uri $artifact.Uri `
-                -ExpectedHost "repo.essentialsx.net" `
-                -ArtifactName $artifact.FileName `
-                -OutFile $downloadPath `
-                -ExpectedHashes @(@{ Algorithm = "SHA256"; Hash = $artifact.Sha256 })
-
-            $verifiedDownloads += @{
-                Path = $downloadPath
-                Target = Get-PluginInstallPath -FileName $plugin.Target
-            }
+        foreach ($url in @($coreDownloadUrl, $chatDownloadUrl)) {
+            $null = Get-ValidatedUpdateDownloadUri `
+                -Uri $url `
+                -ExpectedHost "ci.ender.zone" `
+                -ArtifactName "EssentialsX artifact"
         }
+
+        Write-Host "Downloading and verifying $($coreArtifact.fileName)..."
+        Invoke-UpdateDownload `
+            -Uri $coreDownloadUrl `
+            -ExpectedHost "ci.ender.zone" `
+            -ArtifactName $coreArtifact.fileName `
+            -OutFile $coreDownloadPath
+
+        Write-Host "Downloading and verifying $($chatArtifact.fileName)..."
+        Invoke-UpdateDownload `
+            -Uri $chatDownloadUrl `
+            -ExpectedHost "ci.ender.zone" `
+            -ArtifactName $chatArtifact.fileName `
+            -OutFile $chatDownloadPath
+
+        $verifiedDownloads = @(
+            @{ Path = $coreDownloadPath; Target = $essentialsPath },
+            @{ Path = $chatDownloadPath; Target = $essentialsChatPath }
+        )
 
         Install-UpdateArtifacts -Artifacts $verifiedDownloads
         Set-ServerUpdateVersions -Components $essentialsComponents
-        Write-Host "Installed verified EssentialsX snapshot $releaseVersion artifacts."
+        Write-Host "Installed verified EssentialsX snapshot $releaseVersion."
     }
     finally {
         Remove-UpdateStagingDirectory -Path $stagingDirectory
